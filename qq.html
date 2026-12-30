@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>角色圖片與音效展示</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif;
+      background: #f5f7fa;
+      color: #222;
+      padding: 24px;
+    }
+
+    .app-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+      width: 100%;
+      max-width: 460px;
+    }
+
+    /* 上方矩形顯示框（對應草圖版面） */
+    .display-box {
+      width: 260px;
+      height: 320px;
+      border: 4px solid #000;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 10px;
+      text-align: center;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+    }
+
+    .display-box img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .placeholder {
+      color: #666;
+      font-size: 15px;
+      line-height: 1.5;
+    }
+
+    .status-text {
+      min-height: 22px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #333;
+    }
+
+    /* 下方 1、2、3 按鈕列 */
+    .button-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 36px;
+      width: 100%;
+    }
+
+    .num-btn {
+      width: 72px;
+      height: 60px;
+      border: 2px solid #222;
+      border-radius: 10px;
+      background: #fff;
+      color: #000;
+      font-size: 30px;
+      font-weight: 800;
+      cursor: pointer;
+      transition: transform 0.12s ease, background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .num-btn:hover {
+      background: #222;
+      color: #fff;
+      transform: translateY(-2px);
+    }
+
+    .num-btn:active {
+      transform: scale(0.95);
+    }
+
+    .num-btn.active {
+      background: #0066cc;
+      border-color: #0066cc;
+      color: #fff;
+    }
+
+    .download-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 6px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .dl-link {
+      font-size: 13px;
+      color: #0066cc;
+      text-decoration: none;
+      border: 1px solid #cce0ff;
+      background: #eef5ff;
+      padding: 4px 10px;
+      border-radius: 6px;
+    }
+
+    .dl-link:hover {
+      background: #dcebff;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-container">
+    <div id="displayBox" class="display-box">
+      <div class="placeholder">請點擊下方按鈕<br>1、2 或 3</div>
+    </div>
+
+    <div id="statusText" class="status-text"></div>
+
+    <div class="button-row">
+      <button class="num-btn" data-id="1" aria-label="哆啦A夢">1</button>
+      <button class="num-btn" data-id="2" aria-label="Hello Kitty">2</button>
+      <button class="num-btn" data-id="3" aria-label="櫻桃小丸子">3</button>
+    </div>
+
+    <!-- 提供下載前端動態產生的 1.wav / 2.wav / 3.wav -->
+    <div class="download-row">
+      <a id="dl1" class="dl-link" download="1.wav">下載 1.wav</a>
+      <a id="dl2" class="dl-link" download="2.wav">下載 2.wav</a>
+      <a id="dl3" class="dl-link" download="3.wav">下載 3.wav</a>
+    </div>
+  </div>
+
+  <script>
+    // 請將下方網址替換為您的 Google Apps Script 網頁應用程式網址（結尾為 /exec）
+    const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbybUPpAXQU2NXyT-GWA4dsb5btm_SikonE-dm2zfUKB2h2EMNnwXPS0pPEoA6ni_pHi/exec";
+
+    const displayBox = document.getElementById("displayBox");
+    const statusText = document.getElementById("statusText");
+    const buttons = document.querySelectorAll(".num-btn");
+
+    // 圖片記憶體快取，避免重複向 GAS 抓同一張圖
+    const imageCache = {};
+
+    // =========================================================================
+    // 內建 WAV 產生器：在瀏覽器端產生真實的 16-bit PCM .wav Blob URL
+    // =========================================================================
+    function createWavBlobUrl(notes, sampleRate = 22050) {
+      let totalSamples = 0;
+      for (const note of notes) {
+        totalSamples += Math.floor(note.dur * sampleRate);
+      }
+
+      const buffer = new ArrayBuffer(44 + totalSamples * 2);
+      const view = new DataView(buffer);
+
+      const writeString = (offset, str) => {
+        for (let i = 0; i < str.length; i++) {
+          view.setUint8(offset + i, str.charCodeAt(i));
+        }
+      };
+
+      // WAV Header
+      writeString(0, "RIFF");
+      view.setUint32(4, 36 + totalSamples * 2, true);
+      writeString(8, "WAVE");
+      writeString(12, "fmt ");
+      view.setUint32(16, 16, true);           // Subchunk1Size (PCM)
+      view.setUint16(20, 1, true);            // AudioFormat (1 = PCM)
+      view.setUint16(22, 1, true);            // NumChannels (1 = Mono)
+      view.setUint32(24, sampleRate, true);   // SampleRate
+      view.setUint32(28, sampleRate * 2, true); // ByteRate
+      view.setUint16(32, 2, true);            // BlockAlign
+      view.setUint16(34, 16, true);           // BitsPerSample
+      writeString(36, "data");
+      view.setUint32(40, totalSamples * 2, true);
+
+      // 寫入音訊波形
+      let offset = 44;
+      for (const note of notes) {
+        const count = Math.floor(note.dur * sampleRate);
+        for (let i = 0; i < count; i++) {
+          const t = i / sampleRate;
+          // 簡易淡入淡出包絡線，避免爆音
+          const env = Math.min(1, i / 200) * Math.min(1, (count - i) / 400);
+          let sample = 0;
+          if (note.freq > 0) {
+            if (note.wave === "square") {
+              sample = Math.sin(2 * Math.PI * note.freq * t) >= 0 ? 0.35 : -0.35;
+            } else if (note.wave === "triangle") {
+              sample = (2 / Math.PI) * Math.asin(Math.sin(2 * Math.PI * note.freq * t)) * 0.6;
+            } else {
+              sample = Math.sin(2 * Math.PI * note.freq * t) * 0.6;
+            }
+          }
+          const int16 = Math.max(-1, Math.min(1, sample * env)) * 32767;
+          view.setInt16(offset, int16, true);
+          offset += 2;
+        }
+      }
+
+      const blob = new Blob([view], { type: "audio/wav" });
+      return URL.createObjectURL(blob);
+    }
+
+    // 預先產生 1.wav、2.wav、3.wav 三段不同風格音效
+    const soundUrls = {
+      // 1.wav：明亮上升的叮咚鈴聲（哆啦A夢風格）
+      "1": createWavBlobUrl([
+        { freq: 523.25, dur: 0.14, wave: "sine" },     // C5
+        { freq: 659.25, dur: 0.14, wave: "sine" },     // E5
+        { freq: 783.99, dur: 0.16, wave: "sine" },     // G5
+        { freq: 1046.5, dur: 0.28, wave: "sine" }      // C6
+      ]),
+      // 2.wav：輕柔可愛的雙音提示（Hello Kitty 風格）
+      "2": createWavBlobUrl([
+        { freq: 880.00, dur: 0.12, wave: "triangle" }, // A5
+        { freq: 1174.66, dur: 0.16, wave: "triangle" },// D6
+        { freq: 987.77, dur: 0.12, wave: "triangle" }, // B5
+        { freq: 1318.51, dur: 0.26, wave: "triangle" } // E6
+      ]),
+      // 3.wav：活潑俏皮的跳躍音（櫻桃小丸子風格）
+      "3": createWavBlobUrl([
+        { freq: 392.00, dur: 0.12, wave: "square" },   // G4
+        { freq: 493.88, dur: 0.12, wave: "square" },   // B4
+        { freq: 587.33, dur: 0.12, wave: "square" },   // D5
+        { freq: 783.99, dur: 0.22, wave: "square" }    // G5
+      ])
+    };
+
+    // 綁定下載連結，讓您可直接下載這三個 .wav 檔
+    document.getElementById("dl1").href = soundUrls["1"];
+    document.getElementById("dl2").href = soundUrls["2"];
+    document.getElementById("dl3").href = soundUrls["3"];
+
+    let currentAudio = null;
+
+    function playSound(id) {
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio.currentTime = 0;
+      }
+      currentAudio = new Audio(soundUrls[id]);
+      currentAudio.play().catch(err => console.warn("音效播放失敗：", err));
+    }
+
+    async function handleSelect(id) {
+      // 更新按鈕選取樣式
+      buttons.forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.id === id);
+      });
+
+      // 立即播放音效
+      playSound(id);
+
+      // 若已快取，直接顯示
+      if (imageCache[id]) {
+        displayBox.innerHTML = `<img src="${imageCache[id].image}" alt="${imageCache[id].name}" />`;
+        statusText.textContent = imageCache[id].name;
+        return;
+      }
+
+      displayBox.innerHTML = `<div class="placeholder">圖片載入中...</div>`;
+      statusText.textContent = "正在從後端讀取...";
+
+      try {
+        const res = await fetch(`${GAS_WEB_APP_URL}?id=${encodeURIComponent(id)}`);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+
+        if (!data.success) {
+          throw new Error(data.error || "後端回傳錯誤");
+        }
+
+        imageCache[id] = data;
+        displayBox.innerHTML = `<img src="${data.image}" alt="${data.name}" />`;
+        statusText.textContent = data.name;
+      } catch (err) {
+        displayBox.innerHTML = `<div class="placeholder">無法載入圖片<br>請檢查 GAS 網址與權限</div>`;
+        statusText.textContent = `錯誤：${err.message}`;
+      }
+    }
+
+    buttons.forEach(btn => {
+      btn.addEventListener("click", () => handleSelect(btn.dataset.id));
+    });
+  </script>
+</body>
+</html>
